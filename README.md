@@ -120,10 +120,15 @@ running. Without a start marker, that wait is in the clip.
   to the end of the flow.
 - **No markers:** the clip starts `settle-seconds` after launch.
 
-The cut is at the last frame of the recording that shows the marker's
-screenshot, so it lands on the marker step to within a frame or two. If no
-frame matches in the 30 s before the screenshot file was written, the workflow
-warns and cuts 1.5 s before that time.
+The workflow finds the markers by their pictures. Maestro writes the screenshot
+files only after the flow is over, so their file times say nothing.
+- **Start:** the last frame that still shows the start screenshot, just before
+  the next step changes the screen. 0.3 s of that still is kept as a lead-in.
+- **End:** when the screen settles on the end screenshot, plus 1 s.
+
+So a marker should come right before a step that changes the screen. A marker
+that matches no frame is reported as a warning, and the clip keeps that end
+uncut.
 
 ### Launch arguments
 
@@ -143,7 +148,8 @@ clip's folder. Every clip also gets an `end.png`.
   That saves the build, which is most of a run.
 - **`ios-capture-clips` artifact:**
   - `<clip>.mp4` for each clip
-  - `manifest.json`: per clip the file, seconds, trimmed start, size, fps, device and iOS runtime
+  - `manifest.json`: per clip the file, seconds, trimmed start, size, fps,
+    `motion_fps` (see below), device and iOS runtime
   - per clip a folder with screenshots, `maestro.log`, the JUnit `report.xml`,
     and on failure the raw recording and Maestro's `debug/`
 - **Outputs:** `bundle-id`, and `app-run-id` (the run that holds the app).
@@ -183,6 +189,18 @@ All inputs are optional.
 | `maestro-version` | `2.14.0` | The version the self-test passes with. Empty installs the latest |
 | `clips-artifact` | `ios-capture-clips` | |
 | `retention-days` | `7` | |
+
+## Smooth motion needs a real Mac
+
+GitHub's hosted macOS runners are virtual machines without the Mac's GPU. The
+simulator there can't draw animations in real time: a screen push or a scroll
+arrives as a few distinct frames a second, so it looks choppy. Screens that hold
+still come out crisp: screenshots, and clips where the point is what's on screen
+rather than the motion.
+
+Each clip's `motion_fps` measures this: new frames per second while something
+moves. The workflow warns below 15. For smooth motion, run the same workflow on a
+real Mac as a self-hosted runner (`runner: '["self-hosted","macOS"]'`).
 
 ## Cost
 

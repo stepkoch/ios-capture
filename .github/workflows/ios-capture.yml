@@ -500,7 +500,6 @@ jobs:
         run: |
           # Not -e: a failed flow is recorded and the next clip still runs.
           set +e -uo pipefail
-          now() { perl -MTime::HiRes=time -e 'printf("%.3f\n", time)'; }
           out="$RUNNER_TEMP/ios-capture/out"
           flows=$(cd "$IC_FLOWS_DIR" && pwd)
           w=${IC_SIZE%x*}; h=${IC_SIZE#*x}
@@ -509,42 +508,62 @@ jobs:
             crop-top) vf="scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h:(iw-$w)/2:0" ;;
             pad) vf="scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=$IC_PAD_COLOR" ;;
           esac
-          vf="$vf,fps=$IC_FPS,setsar=1"
+          geometry=$vf
           read -r -a common <<< "$IC_LAUNCH_ARGS"
-          # A marker's moment: Maestro writes the screenshot file a second or
-          # more after it took it (over 8 s seen), so the file's time is only
-          # an upper bound.
-          # The moment is the last frame before it that shows the screenshot.
+          # Where the markers are in a recording: the start is the last frame
+          # that still shows the start screenshot (the step after the marker
+          # changes the screen), before the end screen if there is one; the end
+          # is the first frame of the last stretch that shows the end
+          # screenshot, plus a second. The recording has a frame only where the
+          # screen changed; both here and in the cut, `fps` with start_time=0
+          # makes it constant-rate first, so times agree. 0.3 s of the still before the start is
+          # kept. Prints "start end", "-" for a marker not given or not found.
           match="$RUNNER_TEMP/ios-capture/match.py"
           cat > "$match" <<'PY'
           import sys
-          frames_path, shot_path, w, h, start, fps = sys.argv[1:7]
-          size = int(w) * int(h)
-          shot = open(shot_path, 'rb').read()[:size]
+          frames_path, w, h, fps, start_path, end_path = sys.argv[1:7]
+          size, fps = int(w) * int(h), float(fps)
           data = open(frames_path, 'rb').read()
           n = len(data) // size
-          if n == 0 or len(shot) < size:
-              sys.exit(1)
-          diffs = [sum(abs(a - b) for a, b in zip(data[i * size:(i + 1) * size], shot)) / size for i in range(n)]
-          best = min(diffs)
-          if best > 12:
-              sys.exit(2)
-          last = max(i for i, d in enumerate(diffs) if d <= best + 2.0)
-          print(f"{float(start) + last / float(fps):.3f}")
+
+          def shows(path):
+              if path == '-' or n == 0:
+                  return None
+              shot = open(path, 'rb').read()[:size]
+              diffs = [sum(abs(a - b) for a, b in zip(data[i * size:(i + 1) * size], shot)) / size for i in range(n)]
+              best = min(diffs)
+              return None if best > 10 else (diffs, best)
+
+          s, e = shows(start_path), shows(end_path)
+          end_i = None
+          if e:
+              # Settled on the end screen: tight, so an animation's late frames don't count.
+              diffs, best = e
+              settled = [d <= best + 1 for d in diffs]
+              j = max(i for i in range(n) if settled[i])
+              while j > 0 and settled[j - 1]:
+                  j -= 1
+              end_i = j
+          start_i = None
+          if s:
+              diffs, best = s
+              before = [i for i in range(end_i if end_i is not None else n) if diffs[i] <= best + 3]
+              start_i = before[-1] if before else None
+          start = '-' if start_i is None else f"{max(0.0, start_i / fps - 0.3):.3f}"
+          end = '-' if end_i is None else f"{min(n / fps, end_i / fps + 1.0):.3f}"
+          print(start, end)
           PY
-          # locate <marker png> <its file time, seconds into the recording>
+          # locate <start png or -> <end png or ->
           locate() {
-            local png=$1 upper=$2 from len t gw=45 gh=98
-            from=$(perl -e 'printf("%.3f", $ARGV[0] > 30 ? $ARGV[0] - 30 : 0)' "$upper")
-            len=$(perl -e 'printf("%.3f", $ARGV[0] + 0.5 - $ARGV[1])' "$upper" "$from")
-            if ffmpeg -y -loglevel error -ss "$from" -t "$len" -i "$raw" -vf "fps=30,scale=$gw:$gh,format=gray" -f rawvideo "$dir/frames.gray" &&
-               ffmpeg -y -loglevel error -i "$png" -vf "scale=$gw:$gh,format=gray" -f rawvideo "$dir/shot.gray" &&
-               t=$(python3 -I "$match" "$dir/frames.gray" "$dir/shot.gray" "$gw" "$gh" "$from" 30); then
-              rm -f "$dir/frames.gray" "$dir/shot.gray"; echo "$t"; return
-            fi
-            rm -f "$dir/frames.gray" "$dir/shot.gray"
-            echo "::warning::$clip: $(basename "$png" .png) not found in the recording; cutting 1.5 s before its file's time" >&2
-            perl -e 'printf("%.3f", $ARGV[0] > 1.5 ? $ARGV[0] - 1.5 : 0)' "$upper"
+            local gw=45 gh=98 fr=30 args=()
+            ffmpeg -y -loglevel error -i "$raw" -vf "fps=$fr:start_time=0,scale=$gw:$gh,format=gray" -f rawvideo "$dir/frames.gray" || { echo "- -"; return; }
+            for png in "$1" "$2"; do
+              if [[ $png == - ]]; then args+=(-); continue; fi
+              ffmpeg -y -loglevel error -i "$png" -vf "scale=$gw:$gh,format=gray" -f rawvideo "$dir/$(basename "$png" .png).gray" &&
+                args+=("$dir/$(basename "$png" .png).gray") || args+=(-)
+            done
+            python3 -I "$match" "$dir/frames.gray" "$gw" "$gh" "$fr" "${args[@]}" || echo "- -"
+            rm -f "$dir"/*.gray
           }
           # Start the driver once, so the first clip doesn't wait for it on camera.
           maestro --device "$IC_UDID" hierarchy > /dev/null 2>&1 || echo "::warning::maestro hierarchy (driver warm-up) failed; the first flow will start the driver"
@@ -573,12 +592,10 @@ jobs:
             touch "$dir/.stamp"
             xcrun simctl io "$IC_UDID" recordVideo --codec=h264 --force "$raw" > "$dir/record.log" 2>&1 &
             rec=$!
-            t0=""
             for _ in $(seq 1 100); do
-              if grep -q 'Recording started' "$dir/record.log" 2>/dev/null; then t0=$(now); break; fi
+              grep -q 'Recording started' "$dir/record.log" 2> /dev/null && break
               sleep 0.1
             done
-            if [[ -z $t0 ]]; then t0=$(now); echo "::warning::$clip: the recorder never said it started; times are approximate"; fi
             (cd "$dir" && maestro --device "$IC_UDID" test -e "APP_ID=$IC_BUNDLE_ID" \
               --format junit --output "$dir/report.xml" --debug-output "$dir/debug" \
               --test-output-dir "$dir/test-output" "$flows/$clip.yaml") > "$dir/maestro.log" 2>&1
@@ -596,45 +613,54 @@ jobs:
               failed+=("$clip"); echo "::endgroup::"; continue
             fi
             # Markers: the flow's `takeScreenshot: ios-capture-start` and
-            # `... ios-capture-end` cut the clip (by the files' times).
-            # Where Maestro writes a screenshot has moved between versions:
-            # the test output folder, the flow's folder, the working folder.
+            # `... ios-capture-end`. Maestro writes the files when the flow is
+            # over, so only their pictures say where they are in the recording.
             mark() {
               find "$dir" "$flows" "$HOME/.maestro" "$GITHUB_WORKSPACE" "${TMPDIR:-/tmp}" -maxdepth 6 \
                 -name "$1.png" -newer "$dir/.stamp" 2> /dev/null | head -n 1
             }
-            start=0; dur=""
             s=$(mark ios-capture-start); e=$(mark ios-capture-end)
-            echo "markers: start ${s:-none}, end ${e:-none}"
-            since() { perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] > 0 ? $ARGV[0] - $ARGV[1] : 0)' "$(stat -f %Fm "$1")" "$t0"; }
-            if [[ -n $s ]]; then start=$(locate "$s" "$(since "$s")"); cp "$s" "$dir/" 2> /dev/null || true; fi
-            if [[ -n $e ]]; then
-              end=$(locate "$e" "$(since "$e")")
-              dur=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1])' "$end" "$start")
-              cp "$e" "$dir/" 2> /dev/null || true
-            fi
-            if [[ -n $dur ]] && perl -e 'exit($ARGV[0] > 0 ? 1 : 0)' "$dur"; then
-              echo "::warning::$clip: ios-capture-end comes before ios-capture-start; keeping everything after the start"; dur=""
-            fi
-            cut=(-ss "$start" -i "$raw"); [[ -n $dur ]] && cut+=(-t "$dur")
-            if ! ffmpeg -y -loglevel error "${cut[@]}" -vf "$vf" -an -c:v libx264 -preset medium -crf 18 \
+            [[ -n $s ]] && cp "$s" "$dir/" 2> /dev/null
+            [[ -n $e ]] && cp "$e" "$dir/" 2> /dev/null
+            read -r start end <<< "$(locate "${s:--}" "${e:--}")"
+            if [[ -n $s && $start == - ]]; then echo "::warning::$clip: ios-capture-start is not in the recording; the clip starts at the beginning"; fi
+            if [[ -n $e && $end == - ]]; then echo "::warning::$clip: ios-capture-end is not in the recording; the clip runs to the end"; fi
+            [[ $start == - ]] && start=0
+            echo "markers: start ${s:+found, }$start s, end ${e:+found, }$end"
+            trim="trim=start=$start"; [[ $end != - ]] && trim="$trim:end=$end"
+            vf="fps=$IC_FPS:start_time=0,$trim,setpts=PTS-STARTPTS,$geometry,setsar=1"
+            if ! ffmpeg -y -loglevel error -i "$raw" -vf "$vf" -an -c:v libx264 -preset medium -crf 18 \
                 -pix_fmt yuv420p -movflags +faststart "$out/$clip.mp4"; then
               echo "::error::$clip: ffmpeg could not convert the recording"; failed+=("$clip"); echo "::endgroup::"; continue
             fi
             rm -f "$raw" "$dir/.stamp"
             secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/$clip.mp4")
+            # How smooth it is: distinct frames per second where something moves.
+            motion=$(ffmpeg -loglevel error -i "$out/$clip.mp4" -vf "scale=45:98,format=gray" -f rawvideo - |
+              python3 -I -c 'import sys
+          d = sys.stdin.buffer.read(); size = 45 * 98; n = len(d) // size; fps = float(sys.argv[1])
+          f = [d[i * size:(i + 1) * size] for i in range(n)]
+          changed = [sum(abs(a - b) for a, b in zip(f[i], f[i - 1])) / size > 0.3 for i in range(1, n)]
+          # per second of the clip that has motion at all, the share of frames that are new
+          secs = [changed[k:k + int(fps)] for k in range(0, len(changed), int(fps))]
+          moving = [sum(x) for x in secs if sum(x) > 0]
+          print(f"{sum(moving) / len(moving):.1f}" if moving else "0")' "$IC_FPS")
+            if perl -e 'exit($ARGV[0] < 15 && $ARGV[0] > 0 ? 0 : 1)' "$motion"; then
+              echo "::warning::$clip: about $motion new frames a second while things move ($IC_FPS asked): the motion is choppy. A hosted runner has no GPU; a self-hosted Mac records smoothly."
+            fi
             jq --arg clip "$clip" --arg file "$clip.mp4" --arg secs "$secs" --arg start "$start" \
               --arg size "$IC_SIZE" --arg fps "$IC_FPS" --arg device "$IC_DEVICE_NAME" --arg runtime "$IC_RUNTIME" \
-              '. + [{clip: $clip, file: $file, seconds: ($secs|tonumber), trimmed_start: ($start|tonumber), size: $size, fps: ($fps|tonumber), device: $device, runtime: $runtime}]' \
+              --arg motion "$motion" \
+              '. + [{clip: $clip, file: $file, seconds: ($secs|tonumber), trimmed_start: ($start|tonumber), size: $size, fps: ($fps|tonumber), motion_fps: ($motion|tonumber), device: $device, runtime: $runtime}]' \
               "$out/manifest.json" > "$out/manifest.tmp" && mv "$out/manifest.tmp" "$out/manifest.json"
-            printf '%s: %.1f s from %.1f s\n' "$clip" "$secs" "$start"
+            printf '%s: %.1f s from %.1f s, motion %s fps\n' "$clip" "$secs" "$start" "$motion"
             echo "::endgroup::"
           done
           {
             echo "### ios-capture"
             echo "$IC_DEVICE_NAME, $IC_RUNTIME, $IC_BUNDLE_ID"
             echo
-            jq -r '.[] | "- `\(.clip).mp4`: \(.seconds | . * 10 | round / 10) s"' "$out/manifest.json"
+            jq -r '.[] | "- `\(.clip).mp4`: \(.seconds | . * 10 | round / 10) s, motion \(.motion_fps) fps"' "$out/manifest.json"
             for c in ${failed[@]+"${failed[@]}"}; do echo "- **$c: failed**"; done
           } >> "$GITHUB_STEP_SUMMARY"
           if [[ ${#failed[@]} -gt 0 ]]; then
