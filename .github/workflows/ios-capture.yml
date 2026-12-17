@@ -510,60 +510,64 @@ jobs:
           esac
           geometry=$vf
           read -r -a common <<< "$IC_LAUNCH_ARGS"
-          # Where the markers are in a recording: the start is the last frame
-          # that still shows the start screenshot (the step after the marker
-          # changes the screen), before the end screen if there is one; the end
-          # is the first frame of the last stretch that shows the end
-          # screenshot, plus a second. The recording has a frame only where the
-          # screen changed; both here and in the cut, `fps` with start_time=0
-          # makes it constant-rate first, so times agree. 0.3 s of the still before the start is
-          # kept. Prints "start end", "-" for a marker not given or not found.
+          # Where the markers are in a recording, by structural similarity
+          # (SSIM) to each marker's screenshot: thin text on a plain background
+          # barely moves a pixel average, but moves SSIM a lot. The start is the
+          # last frame that still shows the start screenshot (the step after
+          # the marker changes the screen), before the end screen if there is
+          # one; the end is the first frame of the last stretch that has settled
+          # on the end screenshot, plus a second. 0.3 s of the still before the
+          # start is kept. The recording has a frame only where the screen
+          # changed; both here and in the cut, `fps` with start_time=0 makes it
+          # constant-rate first, so times agree.
+          # Prints "start end", "-" for a marker not given or not found.
           match="$RUNNER_TEMP/ios-capture/match.py"
           cat > "$match" <<'PY'
-          import sys
-          frames_path, w, h, fps, start_path, end_path = sys.argv[1:7]
-          size, fps = int(w) * int(h), float(fps)
-          data = open(frames_path, 'rb').read()
-          n = len(data) // size
+          import re, sys
+          fps, start_path, end_path = float(sys.argv[1]), sys.argv[2], sys.argv[3]
 
-          def shows(path):
-              if path == '-' or n == 0:
+          def sims(path):
+              if path == '-':
                   return None
-              shot = open(path, 'rb').read()[:size]
-              diffs = [sum(abs(a - b) for a, b in zip(data[i * size:(i + 1) * size], shot)) / size for i in range(n)]
-              best = min(diffs)
-              return None if best > 10 else (diffs, best)
+              v = [float(m.group(1)) for m in re.finditer(r'All:([0-9.]+)', open(path).read())]
+              return v if v and max(v) >= 0.9 else None
 
-          s, e = shows(start_path), shows(end_path)
+          s, e = sims(start_path), sims(end_path)
+          n = len(s or e or [])
           end_i = None
           if e:
-              # Settled on the end screen: tight, so an animation's late frames don't count.
-              diffs, best = e
-              settled = [d <= best + 1 for d in diffs]
-              j = max(i for i in range(n) if settled[i])
+              best = max(e)
+              settled = [x >= best - 0.005 for x in e]
+              j = max(i for i in range(len(e)) if settled[i])
               while j > 0 and settled[j - 1]:
                   j -= 1
               end_i = j
           start_i = None
           if s:
-              diffs, best = s
-              before = [i for i in range(end_i if end_i is not None else n) if diffs[i] <= best + 3]
+              best = max(s)
+              before = [i for i in range(end_i if end_i is not None else len(s)) if s[i] >= best - 0.02]
               start_i = before[-1] if before else None
           start = '-' if start_i is None else f"{max(0.0, start_i / fps - 0.3):.3f}"
           end = '-' if end_i is None else f"{min(n / fps, end_i / fps + 1.0):.3f}"
           print(start, end)
           PY
-          # locate <start png or -> <end png or ->
+          # locate <start png or -> <end png or ->: one decode of the recording,
+          # compared with each marker given.
           locate() {
-            local gw=45 gh=98 fr=30 args=()
-            ffmpeg -y -loglevel error -i "$raw" -vf "fps=$fr:start_time=0,scale=$gw:$gh,format=gray" -f rawvideo "$dir/frames.gray" || { echo "- -"; return; }
+            local size=180:392 fr=30 inputs=() graph stats=() k=1 png
+            if [[ $1 == - && $2 == - ]]; then echo "- -"; return; fi
+            graph="[0]fps=$fr:start_time=0,scale=$size,format=gray,split=2[v1][v2]"
             for png in "$1" "$2"; do
-              if [[ $png == - ]]; then args+=(-); continue; fi
-              ffmpeg -y -loglevel error -i "$png" -vf "scale=$gw:$gh,format=gray" -f rawvideo "$dir/$(basename "$png" .png).gray" &&
-                args+=("$dir/$(basename "$png" .png).gray") || args+=(-)
+              if [[ $png == - ]]; then stats+=(-); graph="$graph;[v$k]nullsink"; k=$((k + 1)); continue; fi
+              inputs+=(-loop 1 -i "$png")
+              graph="$graph;[$(( ${#inputs[@]} / 4 ))]scale=$size,format=gray[m$k];[v$k][m$k]ssim=shortest=1:stats_file=$dir/marker$k.ssim"
+              stats+=("$dir/marker$k.ssim"); k=$((k + 1))
             done
-            python3 -I "$match" "$dir/frames.gray" "$gw" "$gh" "$fr" "${args[@]}" || echo "- -"
-            rm -f "$dir"/*.gray
+            if ! ffmpeg -loglevel error -i "$raw" "${inputs[@]}" -filter_complex "$graph" -f null - ; then
+              echo "- -"; return
+            fi
+            python3 -I "$match" "$fr" "${stats[@]}" || echo "- -"
+            rm -f "$dir"/marker*.ssim
           }
           # Start the driver once, so the first clip doesn't wait for it on camera.
           maestro --device "$IC_UDID" hierarchy > /dev/null 2>&1 || echo "::warning::maestro hierarchy (driver warm-up) failed; the first flow will start the driver"

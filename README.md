@@ -120,8 +120,10 @@ running. Without a start marker, that wait is in the clip.
   to the end of the flow.
 - **No markers:** the clip starts `settle-seconds` after launch.
 
-The workflow finds the markers by their pictures. Maestro writes the screenshot
-files only after the flow is over, so their file times say nothing.
+The workflow finds the markers by their pictures: it compares every frame of the
+recording with each marker's screenshot by structural similarity (SSIM), which
+tells a list scrolled by a row from the unscrolled one. Maestro writes the
+screenshot files only after the flow is over, so their file times say nothing.
 - **Start:** the last frame that still shows the start screenshot, just before
   the next step changes the screen. 0.3 s of that still is kept as a lead-in.
 - **End:** when the screen settles on the end screenshot, plus 1 s.
