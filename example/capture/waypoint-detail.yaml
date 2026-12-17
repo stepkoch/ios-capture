@@ -8,6 +8,8 @@ appId: ${APP_ID}
 - takeScreenshot: ios-capture-start
 - tapOn:
     id: waypoint-3
-- assertVisible:
-    id: detail-title
+- extendedWaitUntil:
+    visible:
+      id: detail-title
+    timeout: 10000
 - waitForAnimationToEnd

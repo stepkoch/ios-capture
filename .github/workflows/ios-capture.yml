@@ -498,7 +498,8 @@ jobs:
           MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
           MAESTRO_DRIVER_STARTUP_TIMEOUT: '180000'
         run: |
-          set -uo pipefail
+          # Not -e: a failed flow is recorded and the next clip still runs.
+          set +e -uo pipefail
           now() { perl -MTime::HiRes=time -e 'printf("%.3f\n", time)'; }
           out="$RUNNER_TEMP/ios-capture/out"
           flows=$(cd "$IC_FLOWS_DIR" && pwd)
@@ -550,15 +551,20 @@ jobs:
             kill -INT "$rec" 2> /dev/null; wait "$rec" 2> /dev/null
             xcrun simctl io "$IC_UDID" screenshot "$dir/end.png" > /dev/null 2>&1 || true
             if [[ $status -ne 0 ]]; then
+              # What was on screen, for the person reading the artifact.
+              maestro --device "$IC_UDID" hierarchy > "$dir/hierarchy.json" 2> /dev/null || true
+              latest=$(find "$HOME/.maestro/tests" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort | tail -n 1)
+              [[ -n $latest ]] && cp -R "$latest" "$dir/maestro-test-output"
               tail -n 40 "$dir/maestro.log"
               echo "::error::$clip: the flow failed (maestro.log, debug/ and raw.mov are in the $IC_CLIPS_ARTIFACT artifact)"
               failed+=("$clip"); echo "::endgroup::"; continue
             fi
             # Markers: the flow's `takeScreenshot: ios-capture-start` and
             # `... ios-capture-end` cut the clip (by the files' times).
-            mark() { find "$dir" "$flows" "$HOME/.maestro/tests" -maxdepth 3 -name "$1.png" -newer "$dir/.stamp" 2>/dev/null | head -n 1; }
+            mark() { find "$dir" "$flows" "$HOME/.maestro/tests" "$GITHUB_WORKSPACE" -maxdepth 4 -name "$1.png" -newer "$dir/.stamp" 2>/dev/null | head -n 1; }
             start=0; dur=""
             s=$(mark ios-capture-start); e=$(mark ios-capture-end)
+            echo "markers: start ${s:-none}, end ${e:-none}"
             if [[ -n $s ]]; then start=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] > 0 ? $ARGV[0] - $ARGV[1] : 0)' "$(stat -f %Fm "$s")" "$t0"); mv "$s" "$dir/" 2>/dev/null || true; fi
             if [[ -n $e ]]; then dur=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] - $ARGV[2])' "$(stat -f %Fm "$e")" "$t0" "$start"); mv "$e" "$dir/" 2>/dev/null || true; fi
             if [[ -n $dur ]] && perl -e 'exit($ARGV[0] > 0 ? 1 : 0)' "$dur"; then
