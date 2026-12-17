@@ -1,0 +1,13 @@
+# Opens a waypoint. The clip starts at the marker, after the check that the
+# seed and the launch argument arrived, and runs to the end of the flow.
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: greeting
+    text: 'Seeded hello, Ahoy'
+- takeScreenshot: ios-capture-start
+- tapOn:
+    id: waypoint-3
+- assertVisible:
+    id: detail-title
+- waitForAnimationToEnd

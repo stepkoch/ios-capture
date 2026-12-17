@@ -1,0 +1,28 @@
+# The example app ios-capture's self-test builds and films. XcodeGen makes
+# CaptureExample.xcodeproj from this file (the self-test's pre-build step):
+# nothing generated is committed.
+name: CaptureExample
+options:
+  bundleIdPrefix: io.github.stepkoch
+  deploymentTarget:
+    iOS: '17.0'
+targets:
+  CaptureExample:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stepkoch.captureexample
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Capture
+        TARGETED_DEVICE_FAMILY: '1'
+        MARKETING_VERSION: '1.0'
+        CURRENT_PROJECT_VERSION: '1'
+        SWIFT_VERSION: '5.0'
+schemes:
+  CaptureExample:
+    build:
+      targets:
+        CaptureExample: all

@@ -1,0 +1,600 @@
+name: ios-capture
+
+# Builds an iOS app for the Simulator (unsigned: no Apple account, no
+# certificates) and records scripted footage and screenshots of it on a
+# macOS runner. Reusable: call it from the app's repository.
+#
+#   jobs:
+#     capture:
+#       uses: stepkoch/ios-capture/.github/workflows/ios-capture.yml@<tag or commit>
+#       with:
+#         clips: onboarding-swipe journey-map
+#
+# Each clip is a Maestro flow, <flows-dir>/<clip>.yaml. Per clip the app is
+# installed fresh, seeded, launched, and recorded while the flow plays; the
+# recording is trimmed to the flow's markers and written as an H.264 MP4 at
+# the requested size and frame rate. README.md has the whole contract.
+#
+# Inputs reach the shell only through environment variables (never pasted
+# into a script), and every value is checked before it is used.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: The macOS runner. A label (macos-26), or a JSON array of labels for a self-hosted Mac (["self-hosted","macOS"]).
+        type: string
+        default: macos-26
+      timeout-minutes:
+        description: The job's time limit.
+        type: number
+        default: 60
+      working-directory:
+        description: The app's folder in the repository (where package.json, the Xcode project or ios/ is).
+        type: string
+        default: .
+      xcode:
+        description: Xcode to select, by version (26.1) or path (/Applications/Xcode_26.1.app). Empty keeps the runner's default.
+        type: string
+        default: ''
+      min-ios-sdk:
+        description: Stop early unless the iOS Simulator SDK is at least this major version (26). Empty skips the check.
+        type: string
+        default: ''
+      node-version:
+        description: Node.js for apps with a package.json lockfile (Expo, React Native). Ignored otherwise.
+        type: string
+        default: '22'
+      expo:
+        description: Run `expo prebuild --platform ios --clean` before building (an Expo app without a committed ios/).
+        type: boolean
+        default: false
+      pre-build:
+        description: A command run in the working directory before the build (e.g. `xcodegen generate`, `tuist generate`). Runs with bash.
+        type: string
+        default: ''
+      build-env:
+        description: Environment variables for the build and the app's config, one KEY=value per line. Not for secrets (this workflow takes none).
+        type: string
+        default: ''
+      workspace:
+        description: The .xcworkspace, relative to the working directory. Empty finds it (ios/ for Expo).
+        type: string
+        default: ''
+      project:
+        description: The .xcodeproj, when there is no workspace. Empty finds it.
+        type: string
+        default: ''
+      scheme:
+        description: The scheme to build (it must be shared). Empty uses the workspace's or project's name, or its only scheme.
+        type: string
+        default: ''
+      configuration:
+        description: The build configuration. Release runs without a dev server (Expo, React Native).
+        type: string
+        default: Release
+      app-from-run:
+        description: A run id of this workflow in the same repository whose app artifact to film instead of building (the caller needs `actions read`).
+        type: string
+        default: ''
+      app-artifact:
+        description: The name of the app artifact (the zipped .app) this run uploads, or downloads with app-from-run.
+        type: string
+        default: ios-capture-app
+      clips:
+        description: Clip ids to record, separated by spaces or commas (lower-case words joined by hyphens). Empty only builds and takes a launch screenshot.
+        type: string
+        default: ''
+      flows-dir:
+        description: Where the flows (<clip>.yaml), launch arguments (<clip>.args) and seeds (<clip>.seed/, seed/) are, relative to the working directory.
+        type: string
+        default: capture
+      launch-args:
+        description: Arguments for every launch, separated by spaces (e.g. `-demoMode YES`). Per clip, <clip>.args adds one argument per line.
+        type: string
+        default: ''
+      settle-seconds:
+        description: Seconds between the launch and the start of the recording.
+        type: string
+        default: '5'
+      device:
+        description: The simulator by name (iPhone 17 Pro). Empty picks the newest iPhone N Pro on the newest iOS runtime.
+        type: string
+        default: ''
+      appearance:
+        description: light or dark.
+        type: string
+        default: light
+      status-bar-time:
+        description: The status bar's clock.
+        type: string
+        default: '9:41'
+      size:
+        description: The MP4's size, WIDTHxHEIGHT.
+        type: string
+        default: 1080x1920
+      fit:
+        description: How the screen meets the size. crop (fill, centred), crop-top (fill, keep the top), pad (whole screen, bars).
+        type: string
+        default: crop
+      pad-color:
+        description: The bars' colour with fit pad (an ffmpeg colour, e.g. black or 0x0B1D2A).
+        type: string
+        default: black
+      fps:
+        description: The MP4's frame rate.
+        type: string
+        default: '30'
+      maestro-version:
+        description: The Maestro CLI version to install. Empty installs the latest.
+        type: string
+        default: ''
+      clips-artifact:
+        description: The name of the artifact with the clips, screenshots, logs and manifest.json.
+        type: string
+        default: ios-capture-clips
+      retention-days:
+        description: Days to keep the artifacts.
+        type: number
+        default: 7
+    outputs:
+      bundle-id:
+        description: The app's bundle identifier.
+        value: ${{ jobs.capture.outputs.bundle-id }}
+      app-run-id:
+        description: The run that holds the app artifact (this one, or app-from-run). Pass it as app-from-run to film again without building.
+        value: ${{ jobs.capture.outputs.app-run-id }}
+
+jobs:
+  capture:
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      bundle-id: ${{ steps.app.outputs.bundle-id }}
+      app-run-id: ${{ steps.app.outputs.run-id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      IC_XCODE: ${{ inputs.xcode }}
+      IC_MIN_SDK: ${{ inputs.min-ios-sdk }}
+      IC_EXPO: ${{ inputs.expo }}
+      IC_PRE_BUILD: ${{ inputs.pre-build }}
+      IC_BUILD_ENV: ${{ inputs.build-env }}
+      IC_WORKSPACE: ${{ inputs.workspace }}
+      IC_PROJECT: ${{ inputs.project }}
+      IC_SCHEME: ${{ inputs.scheme }}
+      IC_CONFIGURATION: ${{ inputs.configuration }}
+      IC_APP_FROM_RUN: ${{ inputs.app-from-run }}
+      IC_APP_ARTIFACT: ${{ inputs.app-artifact }}
+      IC_CLIPS: ${{ inputs.clips }}
+      IC_FLOWS_DIR: ${{ inputs.flows-dir }}
+      IC_LAUNCH_ARGS: ${{ inputs.launch-args }}
+      IC_SETTLE: ${{ inputs.settle-seconds }}
+      IC_DEVICE: ${{ inputs.device }}
+      IC_APPEARANCE: ${{ inputs.appearance }}
+      IC_STATUS_TIME: ${{ inputs.status-bar-time }}
+      IC_SIZE: ${{ inputs.size }}
+      IC_FIT: ${{ inputs.fit }}
+      IC_PAD_COLOR: ${{ inputs.pad-color }}
+      IC_FPS: ${{ inputs.fps }}
+      IC_MAESTRO_VERSION: ${{ inputs.maestro-version }}
+      IC_CLIPS_ARTIFACT: ${{ inputs.clips-artifact }}
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          id='^[a-z0-9]+(-[a-z0-9]+)*$'
+          set -f
+          clips=""
+          for clip in $(printf '%s' "$IC_CLIPS" | tr ',' ' '); do
+            [[ $clip =~ $id ]] || fail "clips: '$clip' is not a clip id (lower-case words joined by hyphens)"
+            clips="${clips:+$clips }$clip"
+          done
+          set +f
+          echo "IC_CLIP_LIST=$clips" >> "$GITHUB_ENV"
+          [[ $IC_SIZE =~ ^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$ ]] || fail "size: '$IC_SIZE' is not WIDTHxHEIGHT"
+          w=${IC_SIZE%x*}; h=${IC_SIZE#*x}
+          (( w % 2 == 0 && h % 2 == 0 )) || fail "size: '$IC_SIZE' needs even numbers (H.264)"
+          [[ $IC_FIT =~ ^(crop|crop-top|pad)$ ]] || fail "fit: '$IC_FIT' is not crop, crop-top or pad"
+          [[ $IC_PAD_COLOR =~ ^(0x[0-9A-Fa-f]{6}|[a-zA-Z]+)$ ]] || fail "pad-color: '$IC_PAD_COLOR' is not a colour name or 0xRRGGBB"
+          [[ $IC_FPS =~ ^[1-9][0-9]?$ ]] || fail "fps: '$IC_FPS' is not a frame rate"
+          [[ $IC_SETTLE =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "settle-seconds: '$IC_SETTLE' is not a number"
+          [[ $IC_APPEARANCE =~ ^(light|dark)$ ]] || fail "appearance: '$IC_APPEARANCE' is not light or dark"
+          [[ $IC_STATUS_TIME =~ ^[0-9]{1,2}:[0-9]{2}$ ]] || fail "status-bar-time: '$IC_STATUS_TIME' is not H:MM"
+          [[ -z $IC_MIN_SDK || $IC_MIN_SDK =~ ^[0-9]+$ ]] || fail "min-ios-sdk: '$IC_MIN_SDK' is not a major version"
+          [[ -z $IC_APP_FROM_RUN || $IC_APP_FROM_RUN =~ ^[0-9]+$ ]] || fail "app-from-run: '$IC_APP_FROM_RUN' is not a run id"
+          [[ -z $IC_MAESTRO_VERSION || $IC_MAESTRO_VERSION =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail "maestro-version: '$IC_MAESTRO_VERSION' is not a version"
+          name='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          [[ $IC_APP_ARTIFACT =~ $name ]] || fail "app-artifact: '$IC_APP_ARTIFACT' is not an artifact name"
+          [[ $IC_CLIPS_ARTIFACT =~ $name ]] || fail "clips-artifact: '$IC_CLIPS_ARTIFACT' is not an artifact name"
+          [[ $IC_CONFIGURATION =~ $name ]] || fail "configuration: '$IC_CONFIGURATION' is not a configuration name"
+          if [[ -n $clips && ! -d $IC_FLOWS_DIR ]]; then fail "flows-dir: no folder '$IC_FLOWS_DIR' in $(pwd)"; fi
+          for clip in $clips; do
+            [[ -f $IC_FLOWS_DIR/$clip.yaml ]] || fail "no flow for '$clip': $IC_FLOWS_DIR/$clip.yaml is missing"
+          done
+          # build-env: KEY=value lines into the job's environment (no runner or
+          # GitHub variables, no multi-line values).
+          while IFS= read -r line || [[ -n $line ]]; do
+            line=${line%$'\r'}
+            [[ -z ${line//[[:space:]]/} || $line =~ ^[[:space:]]*# ]] && continue
+            [[ $line =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || fail "build-env: '$line' is not KEY=value"
+            key=${BASH_REMATCH[1]}
+            [[ $key =~ ^(GITHUB_|RUNNER_|ACTIONS_|IC_)|^(PATH|HOME|SHELL|NODE_OPTIONS|DYLD_.*|LD_.*|BASH_ENV|ENV)$ ]] && fail "build-env: $key is not settable here"
+            echo "$line" >> "$GITHUB_ENV"
+            echo "set $key"
+          done <<< "$IC_BUILD_ENV"
+          mkdir -p "$RUNNER_TEMP/ios-capture/out"
+
+      - name: Select Xcode
+        if: inputs.xcode != ''
+        run: |
+          set -euo pipefail
+          if [[ $IC_XCODE == /* ]]; then path=$IC_XCODE; else path="/Applications/Xcode_$IC_XCODE.app"; fi
+          if [[ ! -d $path ]]; then
+            echo "::error::No Xcode at $path. Installed: $(shopt -s nullglob; echo /Applications/Xcode*.app)"
+            exit 1
+          fi
+          sudo xcode-select -s "$path"
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          echo "iOS Simulator SDK: $sdk"
+          if [[ -n $IC_MIN_SDK && ${sdk%%.*} -lt $IC_MIN_SDK ]]; then
+            echo "::error::This Xcode has the iOS $sdk SDK; the app needs $IC_MIN_SDK or newer. Choose another runner image or set the xcode input. Installed: $(shopt -s nullglob; echo /Applications/Xcode*.app)"
+            exit 1
+          fi
+
+      # --- Build (skipped with app-from-run) ----------------------------------
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: inputs.app-from-run == ''
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/ios-capture-spm
+          key: ios-capture-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Podfile.lock', '**/Package.resolved', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml') }}
+          restore-keys: ios-capture-deps-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Find the JavaScript lockfile
+        id: js
+        if: inputs.app-from-run == ''
+        run: |
+          set -euo pipefail
+          for f in package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do
+            if [[ -f $f ]]; then echo "lockfile=$f" >> "$GITHUB_OUTPUT"; echo "found $f"; exit 0; fi
+          done
+          if [[ $IC_EXPO == true ]]; then echo "::error::expo is set but there is no lockfile in $(pwd)"; exit 1; fi
+          echo "no JavaScript dependencies"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.js.outputs.lockfile != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install JavaScript dependencies
+        if: steps.js.outputs.lockfile != ''
+        env:
+          LOCKFILE: ${{ steps.js.outputs.lockfile }}
+        run: |
+          set -euo pipefail
+          case "$LOCKFILE" in
+            package-lock.json) npm ci ;;
+            yarn.lock)
+              corepack enable
+              if ! yarn install --immutable; then yarn install --frozen-lockfile; fi ;;
+            pnpm-lock.yaml) corepack enable && pnpm install --frozen-lockfile ;;
+            bun.lock|bun.lockb) npx --yes bun install --frozen-lockfile ;;
+          esac
+
+      - name: Pre-build command
+        if: inputs.app-from-run == '' && inputs.pre-build != ''
+        run: bash -euo pipefail -c "$IC_PRE_BUILD"
+
+      - name: expo prebuild
+        if: inputs.app-from-run == '' && inputs.expo
+        run: npx expo prebuild --platform ios --clean
+
+      - name: CocoaPods
+        if: inputs.app-from-run == '' && !inputs.expo
+        run: |
+          set -euo pipefail
+          podfile=$(find . -maxdepth 2 -name Podfile -not -path './node_modules/*' | head -n 1)
+          if [[ -z $podfile ]]; then echo "no Podfile"; exit 0; fi
+          dir=$(dirname "$podfile")
+          echo "pod install in $dir"
+          (cd "$dir" && if [[ -f Gemfile ]] && grep -q cocoapods Gemfile; then bundle install && bundle exec pod install; else pod install; fi)
+
+      - name: Build for the Simulator (unsigned)
+        id: build
+        if: inputs.app-from-run == ''
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          ws=$IC_WORKSPACE; proj=$IC_PROJECT
+          if [[ -z $ws && -z $proj ]]; then
+            base=.; [[ $IC_EXPO == true ]] && base=ios
+            ws=$(find "$base" -maxdepth 2 -name '*.xcworkspace' -not -path '*.xcodeproj/*' -not -path '*/Pods/*' -not -path '*/node_modules/*' | sort)
+            if [[ -z $ws ]]; then
+              proj=$(find "$base" -maxdepth 2 -name '*.xcodeproj' -not -path '*/Pods/*' -not -path '*/node_modules/*' | sort)
+              [[ -n $proj ]] || fail "no .xcworkspace or .xcodeproj in $(pwd)/$base; set the workspace or project input"
+              [[ $(printf '%s\n' "$proj" | wc -l) -eq 1 ]] || fail "several projects ($(tr '\n' ' ' <<< "$proj")); set the project input"
+            else
+              [[ $(printf '%s\n' "$ws" | wc -l) -eq 1 ]] || fail "several workspaces ($(tr '\n' ' ' <<< "$ws")); set the workspace input"
+            fi
+          fi
+          if [[ -n $ws ]]; then target=(-workspace "$ws"); container=$ws; kind=workspace; else target=(-project "$proj"); container=$proj; kind=project; fi
+          [[ -e $container ]] || fail "$container does not exist in $(pwd)"
+          schemes=$(xcodebuild -list -json "${target[@]}" 2>/dev/null | jq -r ".$kind.schemes[]?")
+          scheme=$IC_SCHEME
+          if [[ -z $scheme ]]; then
+            scheme=$(basename "$container"); scheme=${scheme%.*}
+            if ! grep -qxF "$scheme" <<< "$schemes" && [[ $(grep -c . <<< "$schemes") -eq 1 ]]; then scheme=$schemes; fi
+          fi
+          grep -qxF "$scheme" <<< "$schemes" || fail "no scheme '$scheme' in $container (schemes: $(tr '\n' ' ' <<< "$schemes")). A scheme must be shared (Xcode: Manage Schemes, Shared) to be seen here."
+          echo "$kind $container, scheme $scheme, $IC_CONFIGURATION"
+          derived="$RUNNER_TEMP/ios-capture/derived"
+          log="$RUNNER_TEMP/ios-capture/xcodebuild.log"
+          if ! xcodebuild "${target[@]}" -scheme "$scheme" -configuration "$IC_CONFIGURATION" \
+              -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$derived" -clonedSourcePackagesDirPath "$HOME/ios-capture-spm" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+              build > "$log" 2>&1; then
+            grep -E ': error:|^error:|\*\* BUILD FAILED' "$log" | head -n 40 | sed 's/^/  /' || true
+            echo "::error::xcodebuild failed; the errors are above, the whole log is in the $IC_APP_ARTIFACT artifact."
+            tail -n 80 "$log"
+            exit 1
+          fi
+          tail -n 3 "$log"
+          app=$(find "$derived/Build/Products" -maxdepth 2 -path '*-iphonesimulator/*' -name "$scheme.app" | head -n 1)
+          [[ -n $app ]] || app=$(find "$derived/Build/Products" -maxdepth 2 -path '*-iphonesimulator/*' -name '*.app' | head -n 1)
+          [[ -n $app ]] || fail "the build left no .app in $derived/Build/Products"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/ios-capture/app.zip"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the app
+        if: always() && inputs.app-from-run == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.app-artifact }}
+          path: |
+            ${{ runner.temp }}/ios-capture/app.zip
+            ${{ runner.temp }}/ios-capture/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: ${{ inputs.retention-days }}
+
+      # --- Or the app of an earlier run ---------------------------------------
+
+      - name: Download the app
+        id: download
+        if: inputs.app-from-run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/ios-capture/download"
+          mkdir -p "$dl"
+          if ! gh run download "$IC_APP_FROM_RUN" -R "$GITHUB_REPOSITORY" -n "$IC_APP_ARTIFACT" -D "$dl"; then
+            echo "::error::Could not download the artifact '$IC_APP_ARTIFACT' of run $IC_APP_FROM_RUN in $GITHUB_REPOSITORY. Is it a run of ios-capture that built the app, kept long enough, and does the calling job have 'actions: read'?"
+            exit 1
+          fi
+          zip=$(find "$dl" -name 'app.zip' | head -n 1)
+          [[ -n $zip ]] || { echo "::error::the artifact has no app.zip (did that run's build fail?)"; exit 1; }
+          ditto -x -k "$zip" "$dl/app"
+          app=$(find "$dl/app" -maxdepth 1 -name '*.app' | head -n 1)
+          [[ -n $app ]] || { echo "::error::app.zip holds no .app"; exit 1; }
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
+      - name: The app
+        id: app
+        env:
+          BUILT: ${{ steps.build.outputs.app }}
+          DOWNLOADED: ${{ steps.download.outputs.app }}
+        run: |
+          set -euo pipefail
+          app=${BUILT:-$DOWNLOADED}
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          echo "$app ($bundle)"
+          {
+            echo "IC_APP_PATH=$app"
+            echo "IC_BUNDLE_ID=$bundle"
+          } >> "$GITHUB_ENV"
+          echo "bundle-id=$bundle" >> "$GITHUB_OUTPUT"
+          echo "run-id=${IC_APP_FROM_RUN:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      # --- The simulator ------------------------------------------------------
+
+      - name: Boot the simulator
+        run: |
+          set -euo pipefail
+          json=$(xcrun simctl list devices available -j)
+          runtime=$(jq -r '[.devices | keys[] | select(test("SimRuntime\\.iOS-"))]
+            | sort_by(capture("iOS-(?<a>[0-9]+)(-(?<b>[0-9]+))?") | [(.a|tonumber), ((.b // "0")|tonumber)]) | last // empty' <<< "$json")
+          [[ -n $runtime ]] || { echo "::error::no iOS simulator runtime on this runner"; exit 1; }
+          if [[ -n $IC_DEVICE ]]; then
+            udid=$(jq -r --arg rt "$runtime" --arg n "$IC_DEVICE" '[.devices[$rt][] | select(.name == $n)][0].udid // empty' <<< "$json")
+            [[ -n $udid ]] || { echo "::error::no simulator '$IC_DEVICE' on $runtime. Available: $(jq -r --arg rt "$runtime" '[.devices[$rt][].name] | join(", ")' <<< "$json")"; exit 1; }
+          else
+            udid=$(jq -r --arg rt "$runtime" '[.devices[$rt][] | select(.name | test("^iPhone [0-9]+ Pro$"))]
+              | sort_by(.name | capture("(?<n>[0-9]+)").n | tonumber) | last.udid // empty' <<< "$json")
+            [[ -n $udid ]] || udid=$(jq -r --arg rt "$runtime" '[.devices[$rt][] | select(.name | startswith("iPhone"))][0].udid // empty' <<< "$json")
+            [[ -n $udid ]] || { echo "::error::no iPhone simulator on $runtime"; exit 1; }
+          fi
+          name=$(jq -r --arg u "$udid" '.devices[][] | select(.udid == $u) | .name' <<< "$json")
+          echo "$name ($udid) on ${runtime##*.}"
+          xcrun simctl boot "$udid" 2>/dev/null || true
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+          xcrun simctl ui "$udid" appearance "$IC_APPEARANCE"
+          xcrun simctl status_bar "$udid" override --time "$IC_STATUS_TIME" \
+            --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --operatorName '' \
+            --batteryState charged --batteryLevel 100
+          {
+            echo "IC_UDID=$udid"
+            echo "IC_DEVICE_NAME=$name"
+            echo "IC_RUNTIME=${runtime##*.}"
+          } >> "$GITHUB_ENV"
+
+      - name: Launch screenshot (no clips)
+        if: env.IC_CLIP_LIST == ''
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ios-capture/out"
+          xcrun simctl install "$IC_UDID" "$IC_APP_PATH"
+          if [[ -d $IC_FLOWS_DIR/seed ]]; then
+            data=$(xcrun simctl get_app_container "$IC_UDID" "$IC_BUNDLE_ID" data)
+            cp -R "$IC_FLOWS_DIR/seed/." "$data/"
+          fi
+          read -r -a args <<< "$IC_LAUNCH_ARGS"
+          xcrun simctl launch "$IC_UDID" "$IC_BUNDLE_ID" ${args[@]+"${args[@]}"}
+          sleep 15
+          xcrun simctl io "$IC_UDID" screenshot "$out/launch.png"
+          if grep -q "$IC_BUNDLE_ID" <<< "$(xcrun simctl spawn "$IC_UDID" launchctl list)"; then
+            echo "still running 15 s after the launch"
+          else
+            echo "::error::$IC_BUNDLE_ID is not running 15 s after the launch (it may have crashed); launch.png shows the screen"
+            exit 1
+          fi
+
+      # --- The clips ----------------------------------------------------------
+
+      - name: Install Maestro and ffmpeg
+        if: env.IC_CLIP_LIST != ''
+        run: |
+          set -euo pipefail
+          # Maestro needs Java 17 or newer; the hosted images have several.
+          for v in 21 17; do
+            for a in arm64 X64; do
+              var="JAVA_HOME_${v}_${a}"
+              if [[ -n ${!var:-} && -d ${!var} ]]; then
+                echo "JAVA_HOME=${!var}" >> "$GITHUB_ENV"
+                echo "${!var}/bin" >> "$GITHUB_PATH"
+                echo "Java $v ($a)"
+                break 2
+              fi
+            done
+          done
+          if [[ -n $IC_MAESTRO_VERSION ]]; then export MAESTRO_VERSION=$IC_MAESTRO_VERSION; fi
+          curl -fsSL https://get.maestro.mobile.dev | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          command -v ffmpeg > /dev/null || brew install ffmpeg
+          ffmpeg -version | head -n 1
+
+      - name: Record the clips
+        if: env.IC_CLIP_LIST != ''
+        env:
+          MAESTRO_CLI_NO_ANALYTICS: '1'
+          MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: '180000'
+        run: |
+          set -uo pipefail
+          now() { perl -MTime::HiRes=time -e 'printf("%.3f\n", time)'; }
+          out="$RUNNER_TEMP/ios-capture/out"
+          flows=$(cd "$IC_FLOWS_DIR" && pwd)
+          w=${IC_SIZE%x*}; h=${IC_SIZE#*x}
+          case "$IC_FIT" in
+            crop) vf="scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h" ;;
+            crop-top) vf="scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h:(iw-$w)/2:0" ;;
+            pad) vf="scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=$IC_PAD_COLOR" ;;
+          esac
+          vf="$vf,fps=$IC_FPS,setsar=1"
+          read -r -a common <<< "$IC_LAUNCH_ARGS"
+          # Start the driver once, so the first clip doesn't wait for it on camera.
+          maestro --device "$IC_UDID" hierarchy > /dev/null 2>&1 || echo "::warning::maestro hierarchy (driver warm-up) failed; the first flow will start the driver"
+          echo '[]' > "$out/manifest.json"
+          failed=()
+          for clip in $IC_CLIP_LIST; do
+            echo "::group::$clip"
+            dir="$out/$clip"; mkdir -p "$dir"
+            xcrun simctl terminate "$IC_UDID" "$IC_BUNDLE_ID" > /dev/null 2>&1 || true
+            xcrun simctl uninstall "$IC_UDID" "$IC_BUNDLE_ID" > /dev/null 2>&1 || true
+            xcrun simctl install "$IC_UDID" "$IC_APP_PATH"
+            seed=""
+            if [[ -d $flows/$clip.seed ]]; then seed=$flows/$clip.seed; elif [[ -d $flows/seed ]]; then seed=$flows/seed; fi
+            if [[ -n $seed ]]; then
+              data=$(xcrun simctl get_app_container "$IC_UDID" "$IC_BUNDLE_ID" data)
+              cp -R "$seed/." "$data/"
+              echo "seeded from ${seed#"$flows"/}"
+            fi
+            args=(${common[@]+"${common[@]}"})
+            if [[ -f $flows/$clip.args ]]; then
+              while IFS= read -r a || [[ -n $a ]]; do a=${a%$'\r'}; [[ -n $a ]] && args+=("$a"); done < "$flows/$clip.args"
+            fi
+            xcrun simctl launch "$IC_UDID" "$IC_BUNDLE_ID" ${args[@]+"${args[@]}"} > /dev/null
+            sleep "$IC_SETTLE"
+            raw="$dir/raw.mov"
+            touch "$dir/.stamp"
+            xcrun simctl io "$IC_UDID" recordVideo --codec=h264 --force "$raw" > "$dir/record.log" 2>&1 &
+            rec=$!
+            t0=""
+            for _ in $(seq 1 100); do
+              if grep -q 'Recording started' "$dir/record.log" 2>/dev/null; then t0=$(now); break; fi
+              sleep 0.1
+            done
+            if [[ -z $t0 ]]; then t0=$(now); echo "::warning::$clip: the recorder never said it started; times are approximate"; fi
+            (cd "$dir" && maestro --device "$IC_UDID" test -e "APP_ID=$IC_BUNDLE_ID" \
+              --format junit --output "$dir/report.xml" --debug-output "$dir/debug" "$flows/$clip.yaml") > "$dir/maestro.log" 2>&1
+            status=$?
+            sleep 0.5
+            kill -INT "$rec" 2> /dev/null; wait "$rec" 2> /dev/null
+            xcrun simctl io "$IC_UDID" screenshot "$dir/end.png" > /dev/null 2>&1 || true
+            if [[ $status -ne 0 ]]; then
+              tail -n 40 "$dir/maestro.log"
+              echo "::error::$clip: the flow failed (maestro.log, debug/ and raw.mov are in the $IC_CLIPS_ARTIFACT artifact)"
+              failed+=("$clip"); echo "::endgroup::"; continue
+            fi
+            # Markers: the flow's `takeScreenshot: ios-capture-start` and
+            # `... ios-capture-end` cut the clip (by the files' times).
+            mark() { find "$dir" "$flows" "$HOME/.maestro/tests" -maxdepth 3 -name "$1.png" -newer "$dir/.stamp" 2>/dev/null | head -n 1; }
+            start=0; dur=""
+            s=$(mark ios-capture-start); e=$(mark ios-capture-end)
+            if [[ -n $s ]]; then start=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] > 0 ? $ARGV[0] - $ARGV[1] : 0)' "$(stat -f %Fm "$s")" "$t0"); mv "$s" "$dir/" 2>/dev/null || true; fi
+            if [[ -n $e ]]; then dur=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] - $ARGV[2])' "$(stat -f %Fm "$e")" "$t0" "$start"); mv "$e" "$dir/" 2>/dev/null || true; fi
+            if [[ -n $dur ]] && perl -e 'exit($ARGV[0] > 0 ? 1 : 0)' "$dur"; then
+              echo "::warning::$clip: ios-capture-end comes before ios-capture-start; keeping everything after the start"; dur=""
+            fi
+            cut=(-ss "$start" -i "$raw"); [[ -n $dur ]] && cut+=(-t "$dur")
+            if ! ffmpeg -y -loglevel error "${cut[@]}" -vf "$vf" -an -c:v libx264 -preset medium -crf 18 \
+                -pix_fmt yuv420p -movflags +faststart "$out/$clip.mp4"; then
+              echo "::error::$clip: ffmpeg could not convert the recording"; failed+=("$clip"); echo "::endgroup::"; continue
+            fi
+            rm -f "$raw" "$dir/.stamp"
+            secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/$clip.mp4")
+            jq --arg clip "$clip" --arg file "$clip.mp4" --arg secs "$secs" --arg start "$start" \
+              --arg size "$IC_SIZE" --arg fps "$IC_FPS" --arg device "$IC_DEVICE_NAME" --arg runtime "$IC_RUNTIME" \
+              '. + [{clip: $clip, file: $file, seconds: ($secs|tonumber), trimmed_start: ($start|tonumber), size: $size, fps: ($fps|tonumber), device: $device, runtime: $runtime}]' \
+              "$out/manifest.json" > "$out/manifest.tmp" && mv "$out/manifest.tmp" "$out/manifest.json"
+            printf '%s: %.1f s from %.1f s\n' "$clip" "$secs" "$start"
+            echo "::endgroup::"
+          done
+          {
+            echo "### ios-capture"
+            echo "$IC_DEVICE_NAME, $IC_RUNTIME, $IC_BUNDLE_ID"
+            echo
+            jq -r '.[] | "- `\(.clip).mp4`: \(.seconds | . * 10 | round / 10) s"' "$out/manifest.json"
+            for c in ${failed[@]+"${failed[@]}"}; do echo "- **$c: failed**"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+
+      - name: Keep the clips
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.clips-artifact }}
+          path: ${{ runner.temp }}/ios-capture/out
+          if-no-files-found: warn
+          retention-days: ${{ inputs.retention-days }}

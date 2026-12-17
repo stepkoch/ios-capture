@@ -1,1 +1,198 @@
 # ios-capture
+
+A reusable GitHub Actions workflow that builds an iOS app for the Simulator and
+records scripted footage and screenshots of it. Everything runs on a GitHub macOS
+runner, with no Mac, no Apple account and no signing. It works for native Swift/SwiftUI
+apps, Expo apps and bare React Native apps.
+
+For each clip, the workflow:
+
+1. installs the app fresh,
+2. copies in seed files,
+3. launches the app with your launch arguments,
+4. records the simulator while a [Maestro](https://maestro.mobile.dev) flow plays,
+5. trims the recording to the flow's markers,
+6. writes an H.264 MP4 at the size and frame rate you ask for (default 1080×1920, 30 fps).
+
+## Use it
+
+Add a workflow to the app's repository:
+
+```yaml
+# .github/workflows/capture.yml
+name: capture
+on:
+  workflow_dispatch:
+    inputs:
+      clips:
+        description: Clip ids (capture/<clip>.yaml), separated by spaces
+        required: true
+      app-from-run:
+        description: Film the app of this earlier run instead of building (optional)
+        default: ''
+permissions:
+  contents: read
+  actions: read          # only needed for app-from-run
+jobs:
+  capture:
+    uses: stepkoch/ios-capture/.github/workflows/ios-capture.yml@<commit sha>
+    with:
+      clips: ${{ inputs.clips }}
+      app-from-run: ${{ inputs.app-from-run }}
+```
+
+Pin a commit SHA or a tag, not `main`. The workflow runs with your repository's
+token, so pin what you have read.
+
+The calling repository can be private. This repository is public, which is what
+lets repositories of any owner call it. A private reusable workflow can only be
+called from its own owner's repositories.
+
+### An Expo app (Bearings)
+
+```yaml
+    with:
+      working-directory: apps/mobile
+      expo: true                    # npx expo prebuild --platform ios --clean
+      min-ios-sdk: '26'             # stop early on an older Xcode
+      build-env: |
+        BEARINGS_RELEASE_BUILD=1
+        EXPO_PUBLIC_SITE_BASE=https://truebearings.app
+        EXPO_PUBLIC_TEST_BUILD=0
+      clips: ${{ inputs.clips }}
+```
+
+Build in `Release` (the default). A Debug build of an Expo or React Native app
+waits for a Metro server that isn't there. A component's `testID` is its
+accessibility identifier on iOS, so a flow selects it with `id:`.
+
+### A native app
+
+- **Committed project:** usually nothing to set. The workflow finds the single
+  `.xcworkspace` or `.xcodeproj` and runs `pod install` when there's a Podfile.
+- **Several projects:** set `workspace` or `project`, and `scheme`.
+- **The scheme must be shared** (Xcode: Product → Scheme → Manage Schemes →
+  Shared) so it's in the repository. The workflow names the schemes it can see
+  when it can't find yours.
+- **Generated projects:** `pre-build: brew install xcodegen && xcodegen generate`
+  (or `tuist generate`).
+
+Unsigned simulator builds run, but capabilities that need signing (push,
+CloudKit, App Groups shared with extensions) don't work at runtime. Film screens
+that don't depend on them, or let a launch argument switch in demo data.
+
+## The clips
+
+Each clip id names files in `flows-dir` (default `capture/`, relative to
+`working-directory`):
+
+| File | What it does |
+| --- | --- |
+| `<clip>.yaml` | The Maestro flow. Required. |
+| `<clip>.args` | Launch arguments for this clip, one per line. They're added to the `launch-args` input. Optional. |
+| `<clip>.seed/` | Copied into the app's data container before launch: `Documents/…`, `Library/…`. Optional. |
+| `seed/` | Used for clips that have no `<clip>.seed/`. Optional. |
+
+A flow starts with the app already launched, so leave `launchApp` out unless
+you want a relaunch. Write `appId: ${APP_ID}`: the workflow passes the built
+app's bundle id, so one flow serves a test build and a store build.
+
+```yaml
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: greeting
+- takeScreenshot: ios-capture-start   # the clip begins here
+- tapOn:
+    id: waypoint-3
+- waitForAnimationToEnd
+- takeScreenshot: ios-capture-end     # and ends here (optional)
+```
+
+### Markers
+
+- **`ios-capture-start`:** the steps before it set the scene off camera. The clip
+  begins at this marker.
+- **`ios-capture-end`:** the clip ends at this marker. Without it, the clip runs
+  to the end of the flow.
+- **No markers:** the clip starts `settle-seconds` after launch.
+
+The cut lands within roughly 0.1–0.3 s of the marker step (it's taken from the
+screenshot file's time).
+
+### Launch arguments
+
+Use them for demo state. `-key value` pairs land in `UserDefaults`, so an app
+can read `UserDefaults.standard.string(forKey: "demoName")`. UIKit's own
+arguments work too, such as `-AppleLanguages (de) -AppleLocale de_DE`.
+
+### Other screenshots
+
+Any other `takeScreenshot: <name>` in a flow is a full-resolution PNG in the
+clip's folder. Every clip also gets an `end.png`.
+
+## What a run leaves
+
+- **`ios-capture-app` artifact:** `app.zip` (the `.app`) and `xcodebuild.log`.
+  Film it again without building by passing the run's id as `app-from-run`.
+  That saves the build, which is most of a run.
+- **`ios-capture-clips` artifact:**
+  - `<clip>.mp4` for each clip
+  - `manifest.json`: per clip the file, seconds, trimmed start, size, fps, device and iOS runtime
+  - per clip a folder with screenshots, `maestro.log`, the JUnit `report.xml`,
+    and on failure the raw recording and Maestro's `debug/`
+- **Outputs:** `bundle-id`, and `app-run-id` (the run that holds the app).
+
+A failed flow doesn't stop the other clips. The run goes red at the end and
+names the failed clips.
+
+## Inputs
+
+All inputs are optional.
+
+| Input | Default | |
+| --- | --- | --- |
+| `runner` | `macos-26` | A label, or a JSON array for a self-hosted Mac: `'["self-hosted","macOS"]'` |
+| `timeout-minutes` | `60` | |
+| `working-directory` | `.` | The app's folder |
+| `xcode` | runner's default | `26.1` or `/Applications/Xcode_26.1.app` |
+| `min-ios-sdk` | — | Stop early on an older iOS Simulator SDK |
+| `node-version` | `22` | Used when the folder has a JS lockfile (npm, yarn, pnpm, bun) |
+| `expo` | `false` | `expo prebuild --platform ios --clean` |
+| `pre-build` | — | A command run before the build |
+| `build-env` | — | `KEY=value` lines. Not for secrets: this workflow takes none |
+| `workspace`, `project`, `scheme` | found | |
+| `configuration` | `Release` | |
+| `app-from-run`, `app-artifact` | —, `ios-capture-app` | |
+| `clips` | — | Separated by spaces or commas. Empty: build, launch and `launch.png` only (a smoke test) |
+| `flows-dir` | `capture` | |
+| `launch-args` | — | For every launch |
+| `settle-seconds` | `5` | Between the launch and the recording |
+| `device` | newest `iPhone N Pro` | By name |
+| `appearance` | `light` | `light` or `dark` |
+| `status-bar-time` | `9:41` | Full battery, Wi-Fi and signal, no carrier |
+| `size` | `1080x1920` | |
+| `fit` | `crop` | `crop` (fill, centred), `crop-top` (fill, keep the top), `pad` (whole screen, bars) |
+| `pad-color` | `black` | |
+| `fps` | `30` | |
+| `maestro-version` | latest | Pin it once a run is green |
+| `clips-artifact` | `ios-capture-clips` | |
+| `retention-days` | `7` | |
+
+## Cost
+
+On a private repository, GitHub bills macOS minutes at a multiple of Linux
+minutes. The build is most of a run (often 10–25 minutes for an Expo app, less
+with the CocoaPods/SPM cache warm). Each clip adds about a minute.
+
+- Build once and film many times with `app-from-run`.
+- Or register a Mac you already have as a self-hosted runner and pass its labels
+  as `runner`. Only do this for your own private repositories: a self-hosted
+  runner on a public repository runs code from anyone's pull requests.
+
+## This repository
+
+`example/` is a small SwiftUI app generated by XcodeGen. `self-test.yml` lints the
+workflows (actionlint with shellcheck), then films the example app twice: built,
+and again from the first pass's app. It then checks that the clips are H.264,
+1080×1920, 30 fps. macOS runners cost nothing on a public repository.

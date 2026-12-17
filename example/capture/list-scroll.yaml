@@ -1,0 +1,13 @@
+# Scrolls the list. Both markers: the clip is the part between them.
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: greeting
+- takeScreenshot: ios-capture-start
+- scrollUntilVisible:
+    element:
+      id: waypoint-24
+    direction: DOWN
+    speed: 30
+- waitForAnimationToEnd
+- takeScreenshot: ios-capture-end
