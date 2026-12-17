@@ -511,6 +511,40 @@ jobs:
           esac
           vf="$vf,fps=$IC_FPS,setsar=1"
           read -r -a common <<< "$IC_LAUNCH_ARGS"
+          # A marker's moment: Maestro writes the screenshot file a second or
+          # more after it took it, so the file's time is only an upper bound.
+          # The moment is the last frame before it that shows the screenshot.
+          match="$RUNNER_TEMP/ios-capture/match.py"
+          cat > "$match" <<'PY'
+          import sys
+          frames_path, shot_path, w, h, start, fps = sys.argv[1:7]
+          size = int(w) * int(h)
+          shot = open(shot_path, 'rb').read()[:size]
+          data = open(frames_path, 'rb').read()
+          n = len(data) // size
+          if n == 0 or len(shot) < size:
+              sys.exit(1)
+          diffs = [sum(abs(a - b) for a, b in zip(data[i * size:(i + 1) * size], shot)) / size for i in range(n)]
+          best = min(diffs)
+          if best > 12:
+              sys.exit(2)
+          last = max(i for i, d in enumerate(diffs) if d <= best + 2.0)
+          print(f"{float(start) + last / float(fps):.3f}")
+          PY
+          # locate <marker png> <its file time, seconds into the recording>
+          locate() {
+            local png=$1 upper=$2 from len t gw=90 gh=196
+            from=$(perl -e 'printf("%.3f", $ARGV[0] > 8 ? $ARGV[0] - 8 : 0)' "$upper")
+            len=$(perl -e 'printf("%.3f", $ARGV[0] + 0.5 - $ARGV[1])' "$upper" "$from")
+            if ffmpeg -y -loglevel error -ss "$from" -t "$len" -i "$raw" -vf "fps=30,scale=$gw:$gh,format=gray" -f rawvideo "$dir/frames.gray" &&
+               ffmpeg -y -loglevel error -i "$png" -vf "scale=$gw:$gh,format=gray" -f rawvideo "$dir/shot.gray" &&
+               t=$(python3 -I "$match" "$dir/frames.gray" "$dir/shot.gray" "$gw" "$gh" "$from" 30); then
+              rm -f "$dir/frames.gray" "$dir/shot.gray"; echo "$t"; return
+            fi
+            rm -f "$dir/frames.gray" "$dir/shot.gray"
+            echo "::warning::$clip: $(basename "$png" .png) not found in the recording; cutting 1.5 s before its file's time" >&2
+            perl -e 'printf("%.3f", $ARGV[0] > 1.5 ? $ARGV[0] - 1.5 : 0)' "$upper"
+          }
           # Start the driver once, so the first clip doesn't wait for it on camera.
           maestro --device "$IC_UDID" hierarchy > /dev/null 2>&1 || echo "::warning::maestro hierarchy (driver warm-up) failed; the first flow will start the driver"
           echo '[]' > "$out/manifest.json"
@@ -571,8 +605,13 @@ jobs:
             start=0; dur=""
             s=$(mark ios-capture-start); e=$(mark ios-capture-end)
             echo "markers: start ${s:-none}, end ${e:-none}"
-            if [[ -n $s ]]; then start=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] > 0 ? $ARGV[0] - $ARGV[1] : 0)' "$(stat -f %Fm "$s")" "$t0"); mv "$s" "$dir/" 2>/dev/null || true; fi
-            if [[ -n $e ]]; then dur=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] - $ARGV[2])' "$(stat -f %Fm "$e")" "$t0" "$start"); mv "$e" "$dir/" 2>/dev/null || true; fi
+            since() { perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1] > 0 ? $ARGV[0] - $ARGV[1] : 0)' "$(stat -f %Fm "$1")" "$t0"; }
+            if [[ -n $s ]]; then start=$(locate "$s" "$(since "$s")"); cp "$s" "$dir/" 2> /dev/null || true; fi
+            if [[ -n $e ]]; then
+              end=$(locate "$e" "$(since "$e")")
+              dur=$(perl -e 'printf("%.3f", $ARGV[0] - $ARGV[1])' "$end" "$start")
+              cp "$e" "$dir/" 2> /dev/null || true
+            fi
             if [[ -n $dur ]] && perl -e 'exit($ARGV[0] > 0 ? 1 : 0)' "$dur"; then
               echo "::warning::$clip: ios-capture-end comes before ios-capture-start; keeping everything after the start"; dur=""
             fi

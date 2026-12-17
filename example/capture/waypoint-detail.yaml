@@ -1,5 +1,5 @@
 # Opens a waypoint. The clip starts at the marker, after the check that the
-# seed and the launch argument arrived, and runs to the end of the flow.
+# seed and the launch argument arrived, and ends at the end marker.
 appId: ${APP_ID}
 ---
 - assertVisible:
@@ -13,3 +13,4 @@ appId: ${APP_ID}
       id: detail-title
     timeout: 10000
 - waitForAnimationToEnd
+- takeScreenshot: ios-capture-end

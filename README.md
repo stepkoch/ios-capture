@@ -120,8 +120,10 @@ running. Without a start marker, that wait is in the clip.
   to the end of the flow.
 - **No markers:** the clip starts `settle-seconds` after launch.
 
-The cut lands within roughly 0.1–0.3 s of the marker step (it's taken from the
-screenshot file's time).
+The cut is at the last frame of the recording that shows the marker's
+screenshot, so it lands on the marker step to within a frame or two. If no
+frame matches, the workflow warns and cuts 1.5 s before the screenshot file
+was written.
 
 ### Launch arguments
 
