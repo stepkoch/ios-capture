@@ -126,9 +126,9 @@ on:
         type: string
         default: '30'
       maestro-version:
-        description: The Maestro CLI version to install. Empty installs the latest.
+        description: The Maestro CLI version to install (the one this workflow is tested with). Empty installs the latest.
         type: string
-        default: ''
+        default: 2.14.0
       clips-artifact:
         description: The name of the artifact with the clips, screenshots, logs and manifest.json.
         type: string
@@ -545,7 +545,8 @@ jobs:
             done
             if [[ -z $t0 ]]; then t0=$(now); echo "::warning::$clip: the recorder never said it started; times are approximate"; fi
             (cd "$dir" && maestro --device "$IC_UDID" test -e "APP_ID=$IC_BUNDLE_ID" \
-              --format junit --output "$dir/report.xml" --debug-output "$dir/debug" "$flows/$clip.yaml") > "$dir/maestro.log" 2>&1
+              --format junit --output "$dir/report.xml" --debug-output "$dir/debug" \
+              --test-output-dir "$dir/test-output" "$flows/$clip.yaml") > "$dir/maestro.log" 2>&1
             status=$?
             sleep 0.5
             kill -INT "$rec" 2> /dev/null; wait "$rec" 2> /dev/null
@@ -561,7 +562,12 @@ jobs:
             fi
             # Markers: the flow's `takeScreenshot: ios-capture-start` and
             # `... ios-capture-end` cut the clip (by the files' times).
-            mark() { find "$dir" "$flows" "$HOME/.maestro/tests" "$GITHUB_WORKSPACE" -maxdepth 4 -name "$1.png" -newer "$dir/.stamp" 2>/dev/null | head -n 1; }
+            # Where Maestro writes a screenshot has moved between versions:
+            # the test output folder, the flow's folder, the working folder.
+            mark() {
+              find "$dir" "$flows" "$HOME/.maestro" "$GITHUB_WORKSPACE" "${TMPDIR:-/tmp}" -maxdepth 6 \
+                -name "$1.png" -newer "$dir/.stamp" 2> /dev/null | head -n 1
+            }
             start=0; dur=""
             s=$(mark ios-capture-start); e=$(mark ios-capture-end)
             echo "markers: start ${s:-none}, end ${e:-none}"

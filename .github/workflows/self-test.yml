@@ -11,10 +11,6 @@ on:
     paths:
       - .github/workflows/**
       - example/**
-  pull_request:
-    paths:
-      - .github/workflows/**
-      - example/**
   workflow_dispatch:
 
 permissions:

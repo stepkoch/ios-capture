@@ -48,17 +48,16 @@ The calling repository can be private. This repository is public, which is what
 lets repositories of any owner call it. A private reusable workflow can only be
 called from its own owner's repositories.
 
-### An Expo app (Bearings)
+### An Expo app
 
 ```yaml
     with:
       working-directory: apps/mobile
       expo: true                    # npx expo prebuild --platform ios --clean
       min-ios-sdk: '26'             # stop early on an older Xcode
-      build-env: |
-        BEARINGS_RELEASE_BUILD=1
-        EXPO_PUBLIC_SITE_BASE=https://truebearings.app
-        EXPO_PUBLIC_TEST_BUILD=0
+      build-env: |                  # what eas.json's profile would set
+        EXPO_PUBLIC_API_BASE=https://example.com
+        EXPO_PUBLIC_DEMO=1
       clips: ${{ inputs.clips }}
 ```
 
@@ -110,6 +109,10 @@ appId: ${APP_ID}
 ```
 
 ### Markers
+
+Use them. Maestro starts its iOS driver at the beginning of every flow, which
+can take a minute or more on a hosted runner, and the recording is already
+running. Without a start marker, that wait is in the clip.
 
 - **`ios-capture-start`:** the steps before it set the scene off camera. The clip
   begins at this marker.
@@ -175,7 +178,7 @@ All inputs are optional.
 | `fit` | `crop` | `crop` (fill, centred), `crop-top` (fill, keep the top), `pad` (whole screen, bars) |
 | `pad-color` | `black` | |
 | `fps` | `30` | |
-| `maestro-version` | latest | Pin it once a run is green |
+| `maestro-version` | `2.14.0` | The version the self-test passes with. Empty installs the latest |
 | `clips-artifact` | `ios-capture-clips` | |
 | `retention-days` | `7` | |
 

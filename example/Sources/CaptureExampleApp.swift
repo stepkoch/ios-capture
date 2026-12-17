@@ -15,9 +15,12 @@ struct CaptureExampleApp: App {
 struct ContentView: View {
     private let greeting = Setup.greeting()
     private let waypoints = (1...30).map { "Waypoint \($0)" }
+    @State private var path: [String] = []
 
     var body: some View {
-        NavigationStack {
+        // A button that pushes onto the path, not a NavigationLink: an explicit
+        // action is what UI automation taps most reliably.
+        NavigationStack(path: $path) {
             List {
                 Section {
                     Text(greeting)
@@ -26,12 +29,13 @@ struct ContentView: View {
                 }
                 Section("Waypoints") {
                     ForEach(waypoints, id: \.self) { name in
-                        NavigationLink(name) { DetailView(name: name) }
+                        Button(name) { path.append(name) }
                             .accessibilityIdentifier(name.lowercased().replacingOccurrences(of: " ", with: "-"))
                     }
                 }
             }
             .navigationTitle("Capture")
+            .navigationDestination(for: String.self) { DetailView(name: $0) }
         }
     }
 }
