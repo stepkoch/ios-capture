@@ -512,7 +512,8 @@ jobs:
           vf="$vf,fps=$IC_FPS,setsar=1"
           read -r -a common <<< "$IC_LAUNCH_ARGS"
           # A marker's moment: Maestro writes the screenshot file a second or
-          # more after it took it, so the file's time is only an upper bound.
+          # more after it took it (over 8 s seen), so the file's time is only
+          # an upper bound.
           # The moment is the last frame before it that shows the screenshot.
           match="$RUNNER_TEMP/ios-capture/match.py"
           cat > "$match" <<'PY'
@@ -533,8 +534,8 @@ jobs:
           PY
           # locate <marker png> <its file time, seconds into the recording>
           locate() {
-            local png=$1 upper=$2 from len t gw=90 gh=196
-            from=$(perl -e 'printf("%.3f", $ARGV[0] > 8 ? $ARGV[0] - 8 : 0)' "$upper")
+            local png=$1 upper=$2 from len t gw=45 gh=98
+            from=$(perl -e 'printf("%.3f", $ARGV[0] > 30 ? $ARGV[0] - 30 : 0)' "$upper")
             len=$(perl -e 'printf("%.3f", $ARGV[0] + 0.5 - $ARGV[1])' "$upper" "$from")
             if ffmpeg -y -loglevel error -ss "$from" -t "$len" -i "$raw" -vf "fps=30,scale=$gw:$gh,format=gray" -f rawvideo "$dir/frames.gray" &&
                ffmpeg -y -loglevel error -i "$png" -vf "scale=$gw:$gh,format=gray" -f rawvideo "$dir/shot.gray" &&

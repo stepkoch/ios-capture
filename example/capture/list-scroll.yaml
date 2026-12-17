@@ -6,8 +6,9 @@ appId: ${APP_ID}
 - takeScreenshot: ios-capture-start
 - scrollUntilVisible:
     element:
-      id: waypoint-24
+      id: waypoint-18
     direction: DOWN
-    speed: 30
+    speed: 40
+    timeout: 45000
 - waitForAnimationToEnd
 - takeScreenshot: ios-capture-end
