@@ -193,6 +193,7 @@ All inputs are optional.
 | `min-ios-sdk` | — | Stop early on an older iOS Simulator SDK |
 | `node-version` | `22` | Used when the folder has a JS lockfile (npm, yarn, pnpm, bun) |
 | `expo` | `false` | `expo prebuild --platform ios --clean` |
+| `lfs` | — | Git LFS paths (`--include` patterns, comma-separated) fetched before the build |
 | `pre-build` | — | A command run before the build |
 | `build-env` | — | `KEY=value` lines. Not for secrets: this workflow takes none |
 | `workspace`, `project`, `scheme` | found | |
