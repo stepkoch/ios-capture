@@ -436,7 +436,7 @@ jobs:
         run: |
           set -euo pipefail
           json=$(xcrun simctl list devices available -j)
-          runtime=$(jq -r '[.devices | keys[] | select(test("SimRuntime\\.iOS-"))]
+          runtime=$(jq -r '[.devices | keys[] | select(test("SimRuntime\\.iOS-[0-9]+(-[0-9]+)*$"))]
             | sort_by(capture("iOS-(?<a>[0-9]+)(-(?<b>[0-9]+))?") | [(.a|tonumber), ((.b // "0")|tonumber)]) | last // empty' <<< "$json")
           [[ -n $runtime ]] || { echo "::error::no iOS simulator runtime on this runner"; exit 1; }
           if [[ -n $IC_DEVICE ]]; then
