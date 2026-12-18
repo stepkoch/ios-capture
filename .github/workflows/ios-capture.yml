@@ -49,6 +49,10 @@ on:
         description: Run `expo prebuild --platform ios --clean` before building (an Expo app without a committed ios/).
         type: boolean
         default: false
+      lfs:
+        description: Git LFS paths to fetch before the build, comma-separated git-lfs --include patterns (e.g. `Models/A.mlpackage/**`). Empty fetches none. Uses this job's read-only token.
+        type: string
+        default: ''
       pre-build:
         description: A command run in the working directory before the build (e.g. `xcodegen generate`, `tuist generate`). Runs with bash.
         type: string
@@ -187,6 +191,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Git LFS files
+        if: inputs.app-from-run == '' && inputs.lfs != ''
+        env:
+          IC_LFS: ${{ inputs.lfs }}
+          IC_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$IC_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" lfs pull --include "$IC_LFS"
+          left=$(git lfs ls-files --include "$IC_LFS" | awk '$2 == "-" {print $3}')
+          if [[ -n $left ]]; then echo "::error::lfs: still pointer files: $left"; exit 1; fi
 
       - name: Check the inputs
         run: |
