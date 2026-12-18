@@ -6,7 +6,7 @@ name: ios-capture
 #
 #   jobs:
 #     capture:
-#       uses: stepkoch/ios-capture/.github/workflows/ios-capture.yml@<tag or commit>
+#       uses: <owner>/ios-capture/.github/workflows/ios-capture.yml@<commit>   (the copy of the caller's own owner)
 #       with:
 #         clips: onboarding-swipe journey-map
 #

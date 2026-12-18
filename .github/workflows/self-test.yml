@@ -1,9 +1,10 @@
 name: self-test
 
-# Lints the workflows, then runs ios-capture end to end on the example app
-# (example/): build, seed, launch arguments, two flows with markers, and a
-# second pass that films the first pass's app without building it.
-# macOS runners cost nothing on a public repository.
+# Lints the workflows on every push (Linux). By hand ("Run workflow") it also
+# runs ios-capture end to end on the example app (example/): build, seed,
+# launch arguments, two flows with markers, and a second pass that films the
+# first pass's app without building it. That part is manual because macOS
+# minutes are billed on a private repository (about 25 a run).
 
 on:
   push:
@@ -35,6 +36,7 @@ jobs:
 
   build-and-film:
     needs: lint
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ios-capture.yml
     with:
       working-directory: example
